@@ -1,0 +1,11 @@
+// Compares generated and random tests, and measures diagnosis. Writes report/results.json.
+import { writeFileSync } from 'node:fs'; import { CIRCUITS, parse } from '../src/circuit.js'; import { dictionary, generate, good, grade, makeSim, randomTests } from '../src/atpg.js';
+const place = (c, m) => (m.gate >= 0 ? c.inputs + m.gate : m.net), res = CIRCUITS.map(([name, text]) => {
+  const c = parse(text), t0 = performance.now(), g = generate(c), ms = performance.now() - t0, found = g.list.filter((_, i) => g.state[i] === 'found'), sizes = [g.tests.length, 32, 100, 316, 1000, 3162, 10000], runs = 10;
+  const random = sizes.map((n) => [n, 0]); for (let s = 1; s <= runs; s++) { const first = grade(c, found, randomTests(c, 10000, 500 + s)); random.forEach((r) => { r[1] += first.filter((x) => x >= 0 && x < r[0]).length / found.length / runs; }); }
+  // Independent check: try every input for each fault that was called impossible.
+  let checked = 0, wrong = 0; const bad = g.list.filter((_, i) => g.state[i] === 'redundant'); if (bad.length && c.inputs <= 17) { const sim = makeSim(c), masks = [0xaaaaaaaa, 0xcccccccc, 0xf0f0f0f0, 0xff00ff00, 0xffff0000]; checked = bad.length; const seen = new Set(); for (let b = 0; b < 1 << (c.inputs - 5); b++) { const v = good(c, Int32Array.from({ length: c.inputs }, (_, i) => (i < 5 ? masks[i] : (b >> (i - 5)) & 1 ? -1 : 0))); bad.forEach((f, i) => { if (sim(f, v)) seen.add(i); }); } wrong = seen.size; }
+  const d = dictionary(c, found, g.tests), by = new Map(); d.forEach((s, i) => { if (!by.has(s)) by.set(s, new Set()); for (const m of found[i].members) by.get(s).add(place(c, m)); }); const suspects = d.map((s) => by.get(s).size).sort((a, b) => a - b);
+  return { name, inputs: c.inputs, gates: c.gates.length, faults: g.all, classes: g.list.length, found: found.length, redundant: g.count('redundant'), aborted: g.count('aborted'), checked, wrong, tests: g.tests.length, ms: Math.round(ms), random, median: suspects[suspects.length >> 1], p90: suspects[Math.floor(suspects.length * 0.9)], places: c.N };
+});
+writeFileSync('report/results.json', JSON.stringify(res)); console.table(res.map(({ random, faults, inputs, ...r }) => ({ ...r, name: r.name.slice(0, 18), same: (random[0][1] * 100).toFixed(1), r1000: (random[4][1] * 100).toFixed(1), r10000: (random[6][1] * 100).toFixed(1) })));
